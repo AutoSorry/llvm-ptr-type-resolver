@@ -1,0 +1,8 @@
+build/
+
+test/ll/
+test/bc/
+test/log/
+test/out/
+
+.vscode/
