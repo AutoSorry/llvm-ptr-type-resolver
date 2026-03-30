@@ -30,7 +30,7 @@ public:
   virtual PType *getNestTy(size_t = 0) const { return nullptr; }
   virtual bool updateNestTy(const PType *, size_t = 0) { return false; }
   virtual bool isFnPtr() const { return false; }
-  virtual bool compatWith(const PType& ty) const { return equalTo(ty); }
+  virtual bool compatWith(const PType&) const { return false; }
   virtual bool complete() const { return false; }
   virtual unique_ptr<PType> clone() const = 0;
   virtual size_t getElementCnt() const { return 0u; }
@@ -55,7 +55,7 @@ public:
   PUkTy() { id = TypeID::Uk; }
   string toString() const override { return "uk"; }
   unique_ptr<PType> clone() const override { return make_unique<PUkTy>(); }
-  bool compatWith(const PType&) const override { return true; }
+  bool compatWith(const PType& ty) const override { return !ty.isUkTy(); }
 };
 
 class PVoidTy : public PType {

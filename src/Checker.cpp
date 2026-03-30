@@ -28,24 +28,17 @@ void Checker::checkInst(Instruction *I) {
 
       if (DV != nullptr) {
         ST->src++;
-        if (checkType(I, V, DV->getType())) {
-          ST->correct++;
-        }
-      }
-    }
-  } else {
-    if (I->getType()->isPointerTy()) {
-      ST->ptrCnt++;
-      if (AZ->getValTy(I, I)->complete()) {
-        ST->detect++;
-      }
-    }
-    for (auto i = 0u; i < I->getNumOperands(); i++) {
-      auto V = I->getOperand(i);
-      if (V->getType()->isPointerTy()) {
-        ST->ptrCnt++;
-        if (AZ->getValTy(I, V)->complete()) {
+        auto VT = AZ->getValTy(I, V);
+
+        errs() << "For value ";
+        V->printAsOperand(errs(), false);
+
+        if (VT->complete()) {
           ST->detect++;
+        }
+
+        if (checkType(VT, DV->getType())) {
+          ST->correct++;
         }
       }
     }
@@ -54,7 +47,7 @@ void Checker::checkInst(Instruction *I) {
 
 string Checker::fromDIType(llvm::DIType *DT) {
   if (!DT) {
-    return "i8";
+    return "uk";
   }
 
   if (auto DBT = llvm::dyn_cast<llvm::DIBasicType>(DT)) {
@@ -105,17 +98,31 @@ string Checker::fromDIType(llvm::DIType *DT) {
   return "uk";
 }
 
-bool Checker::checkType(Instruction *I, Value *V, llvm::DIType *T) {
-  auto PT = AZ->getValTy(I, V);
+bool Checker::checkType(const PType *PT, llvm::DIType *T) {
   auto DT = fromDIType(T);
+  bool ret = false;
 
+  errs() << " -> check: " << PT->toString() << ", " << DT << "\n";
   if (PT->isPtrTy()) {
     auto NT = PT->getNestTy();
-    if (NT->isArrayTy() || NT->isStructTy()) {
-      return NT->toString() == DT || NT->getNestTy()->toString() == DT;
+    if (NT->isArrayTy() || NT->isStructTy() || NT->isVectorTy()) {
+      ret = NT->toString() == DT || NT->getNestTy()->toString() == DT;
+    } else if (NT->isPtrTy()) {
+      auto NNT = NT->getNestTy();
+      if (NNT->isArrayTy() || NNT->isStructTy() || NT->isVectorTy()) {
+        ret = NNT->toString() + "*" == DT || NNT->getNestTy()->toString() + "*" == DT;
+      } else {
+        ret = PT->getNestTy()->toString() == DT;
+      }
+    } else {
+      ret = PT->getNestTy()->toString() == DT;
     }
+  } else {
+    ret = PT->getNestTy()->toString() == DT;
   }
-  return PT->getNestTy()->toString() == DT;
+
+  errs() << "  " << (ret ? "Correct" : "Error") << "\n";
+  return ret;
 }
 
 }

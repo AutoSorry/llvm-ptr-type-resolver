@@ -13,7 +13,7 @@ class Analyzer {
   DenseMap<Value *, GlobalValInfo> globalInfoMap;
   StringMap<StructInfo> globalStructMap;
   DenseMap<Function *, FnInfo> fnInfoMap;
-  SetVector<Function *> fnWorkList;
+  WorkList<Function *> fnWorkList;
   ClibInfo clib;
   Statistic *stat;
   bool debug;
@@ -31,6 +31,7 @@ class Analyzer {
   bool visitBlock(BasicBlock *B);
   bool visitInst(Instruction *I);
 
+  bool updateFromGlobal(Instruction *I, Value *V);
   bool updateValTyInInst(Instruction *I, Value *V, const PType *T);
   bool updateNestTyInInst(Instruction *I, Value *V, const PType *T);
   bool visitAggType(Instruction *I, PType *T, Value *V, size_t index);

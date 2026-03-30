@@ -13,6 +13,8 @@
 #include "llvm/IR/DebugInfo.h"
 #include "llvm/IR/DebugInfoMetadata.h"
 #include <iostream>
+#include <fstream>
+#include <vector>
 
 namespace ptr {
 
@@ -24,6 +26,35 @@ using llvm::Value;
 using llvm::Function;
 using llvm::Module;
 using llvm::StringMap;
+
+template <typename T>
+class WorkList {
+  std::vector<T> list;
+
+public:
+  void push(T data) {
+    auto it = std::find(list.begin(), list.end(), data);
+    if (it != list.end()) {
+      return;
+    }
+
+    list.push_back(data);
+  }
+
+  T pop() {
+    assert(list.size() > 0);
+    auto ret = list.front();
+    list.erase(list.begin());
+    return ret;
+  }
+
+  bool empty() const { return list.size() == 0; }
+
+  bool contains(T data) {
+    auto it = std::find(list.begin(), list.end(), data);
+    return it != list.end();
+  }
+};
 
 struct GlobalValInfo {
   unique_ptr<PType> globalTy;
@@ -67,6 +98,7 @@ public:
   bool updateValTy(Value *V, const PType *T);
   bool updateValTyCompat(Value *V, const PType *T);
   bool updateValNestTy(Value *V, const PType *T);
+  bool updateValNestTyCompat(Value *V, const PType *T);
   auto begin() const { return valTyPair.begin(); }
   auto end() const { return valTyPair.end(); }
   int find(Value *V) const;
@@ -85,7 +117,7 @@ struct BlockInfo {
 };
 
 struct FnInfo {
-  SetVector<BasicBlock *> blockWorkList;
+  WorkList<BasicBlock *> blockWorkList;
   DenseMap<Value *, unique_ptr<PType>> entryValTyMap;
 
   void updateEntryValTyCompat(BlockInfo &BI);
@@ -108,15 +140,16 @@ public:
   const PType *getArgTy(const PFnTy *FT, size_t index) const;
   size_t getArgCnt(const PFnTy *FT) const { return signMap.at(FT)->argTy.size(); }
   static unique_ptr<PType> fromLiteralTy(string str);
+  string getName(const PFnTy *FT) const { return signMap.at(FT)->name; }
 };
 
 struct Statistic {
-  unsigned int ptrCnt, fnCnt, instCnt, src, detect, correct;
+  unsigned int fnCnt, instCnt, src, detect, correct;
   llvm::TimerGroup moduleTimerGroup{"mol-time", "Module Timing"};
   llvm::TimerGroup fnTimerGroup{"fn-time", "Function Analysis Timing"};
 
 public:
-  Statistic() : ptrCnt(0), fnCnt(0), instCnt(0), src(0), detect(0), correct(0) {}
+  Statistic() : fnCnt(0), instCnt(0), src(0), detect(0), correct(0) {}
 };
 
 }

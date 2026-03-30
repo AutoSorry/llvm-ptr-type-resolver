@@ -255,7 +255,7 @@ void Printer::printAllocaInst(llvm::AllocaInst *I) const {
   OS << " = " << I->getOpcodeName() << " ";
   auto VT = AZ->getValTy(I, I);
   auto AT = VT->getNestTy();
-  OS << (AT->isUkTy() ? VT->toString() : AT->toString());
+  OS << AT->toString();
   if (I->isArrayAllocation()) {
     OS << ", ";
     if (auto size = llvm::dyn_cast<llvm::ConstantInt>(I->getArraySize())) {
@@ -384,9 +384,13 @@ void Printer::printModule(Module *M) const {
 
   for (auto &gl : M->globals()) {
     gl.printAsOperand(OS, false);
-    OS << " = ";
     if (gl.hasInitializer()) {
+      OS << " = ";
       printGlobalValTy(gl.getInitializer());
+    } else if (gl.isDeclaration()) {
+      OS << " = external global " << AZ->getGlobalTy(&gl)->getNestTy()->toString();
+    } else {
+      OS << " = global " << AZ->getGlobalTy(&gl)->getNestTy()->toString();
     }
     OS << "\n";
   }

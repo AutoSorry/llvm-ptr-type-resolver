@@ -29,6 +29,7 @@ unique_ptr<PType> PType::fromLLVMTy(llvm::Type *ty) {
 
 PPlainTy::PPlainTy(llvm::Type *ty) {
   using llvm::Type;
+  id = TypeID::Plain;
   switch (ty->getTypeID()) {
   case Type::IntegerTyID: {
     auto intTy = llvm::cast<llvm::IntegerType>(ty);
@@ -86,7 +87,7 @@ unique_ptr<PType> PPtrTy::clone() const {
 }
 
 bool PPtrTy::compatWith(const PType& ty) const {
-  if (ty.isPtrTy()) {
+  if (ty.isPtrTy() || ty.isArrayTy() || ty.isStructTy()) {
     return pointeeTy->compatWith(*ty.getNestTy());
   }
   return false;
@@ -151,7 +152,7 @@ PStructTy::PStructTy(llvm::StructType *st) {
 
 string PStructTy::toString() const {
   if (name != "") {
-    return name;
+    return "%" + name;
   } else {
     string str = "{";
     for (auto &eTy : elementTy) {
@@ -204,7 +205,7 @@ unique_ptr<PType> PStructTy::clone() const {
 
 bool PStructTy::compatWith(const PType& ty) const {
   if (name != "") {
-    return equalTo(ty);
+    return false;
   }
   if (ty.isStructTy()) {
     auto st = PType::cast<PStructTy>(&ty);

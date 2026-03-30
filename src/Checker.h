@@ -14,7 +14,7 @@ class Checker {
   void checkFn(Function *F);
   void checkBlock(BasicBlock *B);
   void checkInst(Instruction *I);
-  bool checkType(Instruction *I, Value *V, llvm::DIType *T);
+  bool checkType(const PType *PT, llvm::DIType *DT);
   string fromDIType(llvm::DIType *T);
 
 public:

@@ -21,20 +21,20 @@ llvm::PreservedAnalyses PtrTypeResolver::run(
   Checker checker(&analyzer, &stat);
   checker.checkModule(&M);
   CTimer.stopTimer();
+  
+  llvm::outs() << "Function: " << stat.fnCnt << "\n";
+  llvm::outs() << "Instruction: " << stat.instCnt << "\n";
+  llvm::outs() << "Source: " << stat.src << "\n";
+  llvm::outs() << "Detect: " << stat.detect << "\n";
+  llvm::outs() << "Correct: " << stat.correct << "\n";
+  llvm::outs() << "\n-----------------------------\n";
 
   PTimer.startTimer();
   Printer printer(llvm::outs(), &analyzer);
   printer.printModule(&M);
   PTimer.stopTimer();
   
-  llvm::outs() << "\n--- Results ---\n";
-  llvm::outs() << "Function Count: " << stat.fnCnt << "\n";
-  llvm::outs() << "Instruction Count: " << stat.instCnt << "\n";
-  llvm::outs() << "Pointer Count: " << stat.ptrCnt << "\n";
-  llvm::outs() << "Detect Count: " << stat.detect << "\n";
-  llvm::outs() << "Source Pointer Count: " << stat.src << "\n";
-  llvm::outs() << "Correct Count: " << stat.correct << "\n";
-  llvm::outs() << "\n\n";
+  stat.moduleTimerGroup.print(llvm::outs());
   
   return llvm::PreservedAnalyses();
 }
