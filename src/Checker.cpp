@@ -109,7 +109,7 @@ bool Checker::checkType(const PType *PT, llvm::DIType *T) {
       ret = NT->toString() == DT || NT->getNestTy()->toString() == DT;
     } else if (NT->isPtrTy()) {
       auto NNT = NT->getNestTy();
-      if (NNT->isArrayTy() || NNT->isStructTy() || NT->isVectorTy()) {
+      if (NNT->isArrayTy() || NNT->isStructTy() || NNT->isVectorTy()) {
         ret = NNT->toString() + "*" == DT || NNT->getNestTy()->toString() + "*" == DT;
       } else {
         ret = PT->getNestTy()->toString() == DT;
@@ -117,8 +117,10 @@ bool Checker::checkType(const PType *PT, llvm::DIType *T) {
     } else {
       ret = PT->getNestTy()->toString() == DT;
     }
-  } else {
+  } else if (PT->hasNestTy()) {
     ret = PT->getNestTy()->toString() == DT;
+  } else {
+    return false;
   }
 
   errs() << "  " << (ret ? "Correct" : "Error") << "\n";

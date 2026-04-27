@@ -3,10 +3,12 @@
 
 #include <string>
 #include <memory>
+#include <vector>
 #include "llvm/IR/Type.h"
 #include "llvm/IR/DerivedTypes.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/IR/Function.h"
+#include "llvm/ADT/DenseMap.h"
 
 namespace ptr {
 
@@ -15,159 +17,293 @@ using std::make_unique;
 using std::string;
 using llvm::SmallVector;
 using llvm::Function;
+using std::vector;
+using llvm::DenseMap;
 
-enum TypeID { Uk, Void, Plain, Ptr, Array, Struct, Vector, Fn };
+// Forward declare TypePool
+class TypePool;
+
+enum TypeID { Uk, Plain, Ptr, Array, Struct, Vector, Fn };
+
+// ============================================================
+// PType — Immutable base class for type representations
+// ============================================================
 
 class PType {
+  friend class TypePool;
+
 protected:
   TypeID id;
+  mutable string cachedToString;
+  mutable bool toStringValid;
+  mutable size_t cachedHash;
+
+  // Only TypePool can construct/cache hash & toString
+  void computeHashAndString();
+
+  PType()
+    : id(TypeID::Uk), toStringValid(false), cachedHash(0) {}
 
 public:
-  PType() = default;
-  virtual string toString() const = 0;
+  PType(const PType &) = delete;
+  PType &operator=(const PType &) = delete;
   virtual ~PType() = default;
+
+  virtual string toString() const;
+  virtual size_t getHash() const;
+  virtual bool structureEquals(const PType &other) const;
   virtual bool hasNestTy() const { return false; }
-  virtual PType *getNestTy(size_t = 0) const { return nullptr; }
-  virtual bool updateNestTy(const PType *, size_t = 0) { return false; }
-  virtual bool isFnPtr() const { return false; }
-  virtual bool compatWith(const PType&) const { return false; }
+  virtual const PType *getNestTy(size_t = 0) const { return nullptr; }
+  virtual bool compatWith(const PType &) const { return false; }
   virtual bool complete() const { return false; }
-  virtual unique_ptr<PType> clone() const = 0;
   virtual size_t getElementCnt() const { return 0u; }
 
+  // With type pooling, structural equality = pointer equality
+  // equalTo just does pointer comparison (O(1))
+  bool equalTo(const PType &ty) const { return this == &ty; }
+
+  // Immutable: clone returns this (no copy needed)
+  const PType *clone() const { return this; }
+
+  // These are deleted in immutable design; callers must use TypePool instead.
+  // Kept as deleted base with redirection to clarify intent.
+  bool updateNestTy(const PType *, size_t = 0) { return false; }
+
   bool isPlainTy() const { return id == TypeID::Plain; }
-  bool isPtrTy() const { return id == TypeID::Ptr; }
+  bool isPtrTy()   const { return id == TypeID::Ptr; }
   bool isArrayTy() const { return id == TypeID::Array; }
   bool isStructTy() const { return id == TypeID::Struct; }
   bool isVectorTy() const { return id == TypeID::Vector; }
-  bool isUkTy() const { return id == TypeID::Uk; }
-  bool isFnTy() const { return id == TypeID::Fn; }
-  bool isVoidTy() const { return id == TypeID::Void; }
-  bool equalTo(const PType& ty) const { return toString() == ty.toString(); }
+  bool isUkTy()    const { return id == TypeID::Uk; }
+  bool isFnTy()    const { return id == TypeID::Fn; }
 
-  static unique_ptr<PType> fromLLVMTy(llvm::Type *ty);
-  template <typename T> static T *cast(PType *ptr) { return static_cast<T *>(ptr); }
-  template <typename T> static const T *cast(const PType *ptr) { return static_cast<const T *>(ptr); }
+  // Hasher/equality for use in DenseMap
+  static const PType *fromLLVMTy(llvm::Type *ty);
+  template <typename T> static const T *cast(const PType *ptr) {
+    return static_cast<const T *>(ptr);
+  }
 };
+
+// ============================================================
+// PUkTy
+// ============================================================
 
 class PUkTy : public PType {
 public:
   PUkTy() { id = TypeID::Uk; }
   string toString() const override { return "uk"; }
-  unique_ptr<PType> clone() const override { return make_unique<PUkTy>(); }
-  bool compatWith(const PType& ty) const override { return !ty.isUkTy(); }
+  bool compatWith(const PType &ty) const override { return !ty.isUkTy(); }
+  bool structureEquals(const PType &other) const override;
+  size_t getHash() const override;
 };
 
-class PVoidTy : public PType {
-public:
-  PVoidTy() { id = TypeID::Void; }
-  string toString() const override { return "void"; }
-  unique_ptr<PType> clone() const override { return make_unique<PVoidTy>(); }
-};
+// ============================================================
+// PPlainTy
+// ============================================================
 
 class PPlainTy : public PType {
   string plainTy;
 
 public:
   PPlainTy(llvm::Type *ty);
-  PPlainTy(string ty) : plainTy(ty) { id = TypeID::Plain; }
+  explicit PPlainTy(string ty) : plainTy(ty) { id = TypeID::Plain; }
+  const string &getPlainTy() const { return plainTy; }
   string toString() const override { return plainTy; }
   bool complete() const override { return true; }
-  unique_ptr<PType> clone() const override { return make_unique<PPlainTy>(plainTy); }
+  bool structureEquals(const PType &other) const override;
+  size_t getHash() const override;
+  bool compatWith(const PType &ty) const override;
 };
+
+// ============================================================
+// PPtrTy — Immutable pointer type (stores const PType*)
+// ============================================================
 
 class PPtrTy : public PType {
-  unique_ptr<PType> pointeeTy;
+  const PType *pointeeTy;
 
 public:
-  PPtrTy(unique_ptr<PType> ty = nullptr);
-  string toString() const override { return pointeeTy->toString() + "*"; }
+  explicit PPtrTy(const PType *pointee);
+  const PType *getPointeeTy() const { return pointeeTy; }
   bool hasNestTy() const override { return true; }
-  PType *getNestTy(size_t = 0) const override { return pointeeTy.get(); }
-  bool updateNestTy(const PType *ty, size_t = 0) override;
+  const PType *getNestTy(size_t = 0) const override { return pointeeTy; }
   bool complete() const override { return pointeeTy->complete(); }
-  unique_ptr<PType> clone() const override;
-  bool isFnPtr() const override { return pointeeTy->isFnTy(); }
-  bool compatWith(const PType& ty) const override;
+  string toString() const override;
+  bool structureEquals(const PType &other) const override;
+  size_t getHash() const override;
+  bool compatWith(const PType &ty) const override;
 };
 
+// ============================================================
+// PArrayTy — Immutable array type
+// ============================================================
+
 class PArrayTy : public PType {
-  unique_ptr<PType> elementTy;
+  const PType *elementTy;
   size_t elementCnt;
 
 public:
-  PArrayTy(size_t cnt, unique_ptr<PType> ty = nullptr);
-  string toString() const override;
-  bool hasNestTy() const override { return true; }
-  PType *getNestTy(size_t = 0) const override { return elementTy.get(); }
-  bool updateNestTy(const PType *ty, size_t = 0) override;
-  bool complete() const override { return elementTy->complete(); }
-  unique_ptr<PType> clone() const override;
-  bool compatWith(const PType& ty) const override;
+  PArrayTy(size_t cnt, const PType *element);
   size_t getElementCnt() const override { return elementCnt; }
-};
-
-class PStructTy : public PType {
-  string name;
-  bool opaque;
-  SmallVector<unique_ptr<PType>> elementTy;
-
-public:
-  PStructTy(string _name, bool _opaque = true) : name(_name), opaque(_opaque) {}
-  PStructTy(llvm::StructType *st);
-  string toString() const override;
+  const PType *getElementType() const { return elementTy; }
   bool hasNestTy() const override { return true; }
-  PType *getNestTy(size_t index = 0) const override;
-  bool updateNestTy(const PType *ty, size_t index = 0) override;
-  bool complete() const override;
-  unique_ptr<PType> clone() const override;
-  bool compatWith(const PType& ty) const override;
-  size_t getElementCnt() const override { return elementTy.size(); }
-  bool hasName() const { return name != ""; }
-  string getName() const { return name; }
-  bool isOpaque() const { return opaque; }
+  const PType *getNestTy(size_t = 0) const override { return elementTy; }
+  bool complete() const override { return elementTy->complete(); }
+  string toString() const override;
+  bool structureEquals(const PType &other) const override;
+  size_t getHash() const override;
+  bool compatWith(const PType &ty) const override;
 };
+
+// ============================================================
+// PVectorTy — Immutable vector type
+// ============================================================
 
 class PVectorTy : public PType {
-  unique_ptr<PType> elementTy;
+  const PType *elementTy;
   size_t elementCnt;
   bool fixed;
 
 public:
-  PVectorTy(bool fixed, size_t cnt, unique_ptr<PType> ty = nullptr);
-  string toString() const override;
-  bool hasNestTy() const override { return true; }
-  PType *getNestTy(size_t = 0) const override { return elementTy.get(); }
-  bool updateNestTy(const PType *ty, size_t = 0) override;
-  bool complete() const override { return elementTy->complete(); }
-  unique_ptr<PType> clone() const override;
-  bool compatWith(const PType& ty) const override;
+  PVectorTy(bool fixed_, size_t cnt, const PType *element);
   size_t getElementCnt() const override { return elementCnt; }
+  bool isFixed() const { return fixed; }
+  const PType *getElementType() const { return elementTy; }
+  bool hasNestTy() const override { return true; }
+  const PType *getNestTy(size_t = 0) const override { return elementTy; }
+  bool complete() const override { return elementTy->complete(); }
+  string toString() const override;
+  bool structureEquals(const PType &other) const override;
+  size_t getHash() const override;
+  bool compatWith(const PType &ty) const override;
 };
+
+// ============================================================
+// PStructTy — Immutable struct type
+// ============================================================
+
+class PStructTy : public PType {
+  string name;
+  bool opaque;
+  SmallVector<const PType *> elementTy;
+
+public:
+  PStructTy(string _name, bool _opaque = true);
+  PStructTy(string _name, bool _opaque, SmallVector<const PType *> elems);
+  explicit PStructTy(llvm::StructType *st);
+
+  const string &getName() const { return name; }
+  bool hasName() const { return name != ""; }
+  bool isOpaque() const { return opaque; }
+  size_t getElementCnt() const override { return elementTy.size(); }
+  const PType *getElementType(size_t idx) const { return elementTy[idx]; }
+  bool hasNestTy() const override { return true; }
+  const PType *getNestTy(size_t index = 0) const override;
+  bool complete() const override;
+  string toString() const override;
+  bool structureEquals(const PType &other) const override;
+  size_t getHash() const override;
+  bool compatWith(const PType &ty) const override;
+};
+
+// ============================================================
+// PFnTy — Immutable function type
+// ============================================================
 
 class PFnTy : public PType {
   llvm::Function *fn;
-  unique_ptr<PType> retTy;
-  SmallVector<unique_ptr<PType>> argTy;
+  const PType *retTy;
+  SmallVector<const PType *> argTy;
   string name;
   bool varArg;
 
 public:
-  PFnTy(llvm::Function *F);
-  PFnTy(const PFnTy& ty);
-  string toString() const override;
-  bool complete() const override { return true; }
-  unique_ptr<PType> clone() const override;
-  const PType *getRetTy() const { return retTy.get(); }
-  const PType *getArgTy(size_t index) const { return argTy[index].get(); }
+  PFnTy(llvm::Function *F, const PType *ret, SmallVector<const PType *> args, bool var);
+  // Not copyable — use TypePool to create variants
+  PFnTy(const PFnTy &) = delete;
+
   Function *getFn() const { return fn; }
-  bool isVarArg() const { return varArg; }
-  bool updateRetTy(const PType *T);
-  bool updateArgTy(const PType *T, size_t index);
-  string getName() const { return name; }
+  const string &getName() const { return name; }
+  const PType *getRetTy() const { return retTy; }
+  const PType *getArgTy(size_t index) const { return argTy[index]; }
   size_t getArgCnt() const { return argTy.size(); }
+  bool isVarArg() const { return varArg; }
+  bool complete() const override { return true; }
+  string toString() const override;
+  bool structureEquals(const PType &other) const override;
+  size_t getHash() const override;
+
+  // Not mutable; use TypePool::replaceFnRetTy / replaceFnArgTy
+  bool updateRetTy(const PType *) { return false; }
+  bool updateArgTy(const PType *, size_t) { return false; }
 };
 
+// ============================================================
+// TypePool — Interned type factory
+// ============================================================
+
+class TypePool {
+  // Hash → bucket of interned types
+  using PoolBucket = vector<unique_ptr<PType>>;
+  DenseMap<size_t, PoolBucket> pool;
+
+  // Special cached singletons
+  const PUkTy *ukTyCache;
+
+  // Internal helper: compute hash and toString, then insert into pool
+  const PType *doIntern(unique_ptr<PType> ty);
+
+public:
+  TypePool();
+  ~TypePool() = default;
+
+  // Default singletons
+  const PUkTy *getUkTy();
+
+  // Factory: construct + intern
+  const PPlainTy *getPlainTy(const string &s);
+  const PPlainTy *getPlainTyFromLLVM(llvm::Type *ty);
+  const PPtrTy *getPtrTy(const PType *pointee);
+  const PArrayTy *getArrayTy(size_t cnt, const PType *element);
+  const PVectorTy *getVectorTy(bool fixed, size_t cnt, const PType *element);
+  const PStructTy *getStructTy(const string &name, bool opaque);
+  const PStructTy *getStructTy(const string &name, bool opaque,
+                               SmallVector<const PType *> elements);
+  const PStructTy *getStructTyFromLLVM(llvm::StructType *st);
+  const PFnTy *getFnTy(llvm::Function *F);
+
+  // "Mutation" via reconstruction: build new type with replaced child
+  const PType *replaceNestTy(const PType *oldTy, const PType *newChild, size_t index = 0);
+  const PFnTy *replaceFnRetTy(const PFnTy *oldFT, const PType *newRet);
+  const PFnTy *replaceFnArgTy(const PFnTy *oldFT, const PType *newArg, size_t index);
+
+  // Convert from LLVM type
+  const PType *fromLLVMTy(llvm::Type *ty);
 };
+
+// Hash combine utility
+inline size_t hashCombine(size_t seed, size_t val) {
+  return seed ^ (val + 0x9e3779b9 + (seed << 6) + (seed >> 2));
+}
+
+} // namespace ptr
+
+// Specialize DenseMapInfo for const ptr::PType*
+namespace llvm {
+  template<> struct DenseMapInfo<const ptr::PType*> {
+    static inline const ptr::PType *getEmptyKey() {
+      return reinterpret_cast<const ptr::PType*>(-1);
+    }
+    static inline const ptr::PType *getTombstoneKey() {
+      return reinterpret_cast<const ptr::PType*>(-2);
+    }
+    static unsigned getHashValue(const ptr::PType *Val) {
+      return Val ? static_cast<unsigned>(Val->getHash()) : 0;
+    }
+    static bool isEqual(const ptr::PType *LHS, const ptr::PType *RHS) {
+      return LHS == RHS;
+    }
+  };
+}
 
 #endif
