@@ -117,6 +117,7 @@ struct BlockInfo {
 struct FnInfo {
   WorkList<BasicBlock *> blockWorkList;
   DenseMap<Value *, const PType *> entryValTyMap;
+  DenseMap<Value *, const PType *> globalTyMap;
 
   bool updateEntryValTyCompat(BlockInfo &BI);
   void updateEntryValTy(Value *V, const PType *T);
@@ -143,12 +144,12 @@ public:
 };
 
 struct Statistic {
-  unsigned int fnCnt, instCnt, src, detect, correct;
+  unsigned int fnCnt, instCnt, src, correct;
   llvm::TimerGroup moduleTimerGroup{"mol-time", "Module Timing"};
   llvm::TimerGroup fnTimerGroup{"fn-time", "Function Analysis Timing"};
 
 public:
-  Statistic() : fnCnt(0), instCnt(0), src(0), detect(0), correct(0) {}
+  Statistic() : fnCnt(0), instCnt(0), src(0), correct(0) {}
 };
 
 }

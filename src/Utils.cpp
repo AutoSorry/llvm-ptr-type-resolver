@@ -23,6 +23,9 @@ void GlobalValInfo::updateFnRetTyCompat(const PType *T, TypePool &pool) {
     return;
   }
   auto ft = const_cast<PFnTy *>(getFnTy());
+  if (ft->getRetTy()->complete()) {
+    return;
+  }
   auto newFT = pool.replaceFnRetTy(ft, T);
   if (newFT != ft) {
     this->globalTy = pool.replaceNestTy(this->globalTy, newFT);
@@ -36,6 +39,9 @@ void GlobalValInfo::updateFnArgTyCompat(const PType *T, size_t index,
     return;
   }
   auto ft = const_cast<PFnTy *>(getFnTy());
+  if (index < ft->getArgCnt() && ft->getArgTy(index)->complete()) {
+    return;
+  }
   auto newFT = pool.replaceFnArgTy(ft, T, index);
   if (newFT != ft) {
     this->globalTy = pool.replaceNestTy(this->globalTy, newFT);
@@ -146,7 +152,7 @@ void BlockInfo::updateFlowValTy(Value *V, const PType *T) {
     return;
   }
 
-  if (!T->complete() || it->second->equalTo(*T)) {
+  if (!T->complete() || it->second->equalTo(*T) || it->second->complete()) {
     return;
   }
   it->second = T;
@@ -247,7 +253,6 @@ ClibInfo::ClibInfo(TypePool &p) : pool(p) {
 
 bool ClibInfo::hasCompatFn(const PFnTy *FT) {
   if (clibMap.contains(FT->getName())) {
-    llvm::errs() << "clib fn: " << FT->getName() << "\n";
     auto &CFV = clibMap.at(FT->getName());
     for (auto i = 0u; i < CFV.size(); i++) {
       auto &CF = CFV[i];
@@ -256,12 +261,10 @@ bool ClibInfo::hasCompatFn(const PFnTy *FT) {
             CF.retTy->compatWith(*FT->getRetTy()) ||
             CF.retTy->equalTo(*FT->getRetTy()))) {
         flag = false;
-        llvm::errs() << "  ret false\n";
       }
 
       if (flag && FT->getArgCnt() != CF.argTy.size()) {
         flag = false;
-        llvm::errs() << "  argc false\n";
       }
 
       if (flag) {
@@ -270,7 +273,6 @@ bool ClibInfo::hasCompatFn(const PFnTy *FT) {
                 CF.argTy[j]->compatWith(*FT->getArgTy(j)) ||
                 CF.argTy[j]->equalTo(*FT->getArgTy(j)))) {
             flag = false;
-            llvm::errs() << "  arg" << j << " false\n";
           }
         }
       }
@@ -288,10 +290,13 @@ bool ClibInfo::hasCompatFn(const PFnTy *FT) {
 const PType *ClibInfo::fromLiteralTy(string str) {
   if (str == "int") {
     return pool.getPlainTy("i32");
-  } else if (str == "char" || str == "FILE") {
+  } else if (str == "char") {
     return pool.getPlainTy("i8");
+  } else if (str == "FILE" || str == "tm" || str == "lconv") {
+    return pool.getStructTy("struct." + str, true);
   } else if (str == "void") {
-    return pool.getUkTy();
+    // void is only valid as a function return type, never as pointer pointee
+    return pool.getVoidTy();
   } else if (str == "double" || str == "float") {
     return pool.getPlainTy(str);
   } else if (str == "_Decimal32") {
@@ -300,9 +305,24 @@ const PType *ClibInfo::fromLiteralTy(string str) {
     return pool.getPlainTy("double");
   } else if (str == "_Decimal128") {
     return pool.getPlainTy("fp128");
+  } else if (str == "__bool__") {
+    return pool.getPlainTy("i1");
+  } else if (str == "long" || str == "long_int" || str == "size_t" ||
+             str == "time_t" || str == "time64_t" || str == "clock_t" ||
+             str == "unsigned_long_int") {
+    return pool.getPlainTy("i64");
+  } else if (str == "unsigned" || str == "wint_t" || str == "wchar_t" ||
+             str == "nl_item") {
+    return pool.getPlainTy("i32");
+  } else if (str == "va_list" || str == "nl_catd") {
+    return pool.getPtrTy(pool.getUkTy());
   } else {
     if (str[str.size() - 1] == '*') {
       auto pointee = str.substr(0, str.size() - 1);
+      // void* should be treated as uk* — void should never appear as pointee
+      if (pointee == "void") {
+        return pool.getPtrTy(pool.getUkTy());
+      }
       return pool.getPtrTy(fromLiteralTy(pointee));
     } else {
       return pool.getUkTy();

@@ -5,10 +5,8 @@
 
 namespace ptr {
 
-using llvm::errs;
-
 class Analyzer {
-  TypePool pool;
+  mutable TypePool pool;
   DenseMap<Instruction *, InstInfo> instInfoMap;
   DenseMap<BasicBlock *, BlockInfo> blockInfoMap;
   DenseMap<Value *, GlobalValInfo> globalInfoMap;
@@ -21,7 +19,6 @@ class Analyzer {
   bool debug;
 
   void buildFnInfo(Function *F);
-  void buildBlockEdges(Function *F);
 
   void visitFn(Function *F);
   void initFn(Function *F);

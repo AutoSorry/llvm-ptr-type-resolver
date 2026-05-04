@@ -3,10 +3,10 @@
 
 namespace ptr {
 
-using llvm::errs;
 using llvm::isa;
 using llvm::dyn_cast;
 using llvm::cast;
+using llvm::errs;
 using llvm::GlobalVariable;
 using llvm::GlobalAlias;
 using llvm::ConstantExpr;
@@ -81,7 +81,6 @@ void Analyzer::initModule(Module *M) {
 // ============================================================
 
 void Analyzer::initFn(Function *F) {
-  buildFnInfo(F);
   stat->fnCnt++;
   for (auto &B : *F) {
     initBlock(&B);
@@ -137,15 +136,24 @@ void Analyzer::initInst(Instruction *I) {
     }
   } else {
     if (!I->getType()->isVoidTy()) {
-      instInfo.addValTy(I, pool.fromLLVMTy(I->getType()));
+      auto *resTy = pool.fromLLVMTy(I->getType());
+      // PPlainTy is self-evident from LLVM IR; no need to track in instInfoMap
+      if (!resTy->isPlainTy()) {
+        instInfo.addValTy(I, resTy);
+      }
     }
     for (auto i = 0u; i < I->getNumOperands(); i++) {
       auto *V = I->getOperand(i);
       auto it = globalInfoMap.find(V);
       if (it != globalInfoMap.end()) {
         it->second.fnList.insert(I->getFunction());
+        fnInfoMap[I->getFunction()].globalTyMap[V] = it->second.globalTy;
       }
-      instInfo.addValTy(V, pool.fromLLVMTy(V->getType()));
+      auto *pty = pool.fromLLVMTy(V->getType());
+      // Skip PPlainTy: self-evident, no need to track
+      if (!pty->isPlainTy()) {
+        instInfo.addValTy(V, pty);
+      }
     }
   }
 }
@@ -156,18 +164,23 @@ void Analyzer::initInst(Instruction *I) {
 
 void Analyzer::buildFnInfo(Function *F) {
   auto FT = pool.getFnTy(F);
+
+  // --- Clib compatibility: query all clib info first, then apply replacements ---
   if (clib.hasCompatFn(FT)) {
-    auto newRet = clib.getRetTy(FT);
-    auto newFT = pool.replaceFnRetTy(FT, newRet);
-    if (newFT != FT) {
-      FT = newFT;
-    }
+    auto clibRet = clib.getRetTy(FT);
+    SmallVector<const PType *> clibArgs;
     for (auto i = 0u; i < FT->getArgCnt(); i++) {
-      auto newArg = clib.getArgTy(FT, i);
-      auto newerFT = pool.replaceFnArgTy(FT, newArg, i);
-      if (newerFT != FT) {
-        FT = newerFT;
-      }
+      clibArgs.push_back(clib.getArgTy(FT, i));
+    }
+    // Apply return type replacement
+    if (clibRet != nullptr) {
+      auto newFT = pool.replaceFnRetTy(FT, clibRet);
+      if (newFT != FT) FT = newFT;
+    }
+    // Apply argument type replacements
+    for (auto i = 0u; i < FT->getArgCnt() && i < clibArgs.size(); i++) {
+      auto newFT = pool.replaceFnArgTy(FT, clibArgs[i], i);
+      if (newFT != FT) FT = newFT;
     }
   }
 
@@ -179,8 +192,6 @@ void Analyzer::buildFnInfo(Function *F) {
     }
   }
 
-  errs() << ">> Build Function: " << F->getName() << " -> " << FT->toString() << "\n";
-
   globalInfoMap[F].globalTy = pool.getPtrTy(FT);
   globalInfoMap[F].fnList.insert(F);
 }
@@ -190,11 +201,20 @@ void Analyzer::buildFnInfo(Function *F) {
 // ============================================================
 
 bool Analyzer::updateValTyInInst(Instruction *I, Value *V, const PType *T) {
-  return instInfoMap[I].updateValTyCompat(V, T);
+  auto &II = instInfoMap[I];
+  // Guard: V was not stored in instInfoMap (likely PPlainTy), no tracking needed
+  if (II.getValTy(V) == nullptr) return false;
+  // errs() << ">> update ";
+  // V->printAsOperand(errs(), false);
+  // errs() << " " << getValTy(I, V)->toString() << " to " << T->toString() << "\n";
+  return II.updateValTyCompat(V, T);
 }
 
 bool Analyzer::updateNestTyInInst(Instruction *I, Value *V, const PType *T) {
-  return instInfoMap[I].updateValNestTyCompat(V, T, pool);
+  auto &II = instInfoMap[I];
+  // Guard: V was not stored in instInfoMap (likely PPlainTy), no tracking needed
+  if (II.getValTy(V) == nullptr) return false;
+  return II.updateValNestTyCompat(V, T, pool);
 }
 
 bool Analyzer::updateFromGlobal(Instruction *I, Value *V) {
@@ -206,16 +226,25 @@ bool Analyzer::updateFromGlobal(Instruction *I, Value *V) {
   auto GT = GI.globalTy;
   auto IT = II.getValTy(V);
 
+  // Update the function's globalTyMap with latest global type
+  fnInfoMap[I->getFunction()].globalTyMap[V] = GT;
+
   if (IT == nullptr) {
     II.addValTy(V, GT);
     return true;
   }
-  if (IT->getNestTy()->compatWith(*GT->getNestTy()) &&
-      !IT->getNestTy()->complete()) {
-    auto newTy = pool.replaceNestTy(IT, GT->getNestTy());
-    if (newTy != IT) {
-      II.addValTy(V, GT);
-      return true;
+
+  // Both must have nestTy for structural update (e.g. both are pointer types).
+  // Plain/void types don't have nestTy — just skip structural refinement.
+  if (IT->hasNestTy() && GT->hasNestTy()) {
+    auto GTN = GT->getNestTy();
+    auto ITN = IT->getNestTy();
+    if (GTN && ITN && GTN->compatWith(*ITN) && !ITN->complete()) {
+      auto newTy = pool.replaceNestTy(IT, GTN);
+      if (newTy != IT) {
+        II.addValTy(V, newTy);
+        return true;
+      }
     }
   }
   return false;
@@ -523,6 +552,17 @@ bool Analyzer::visitSelectInst(SelectInst *I) {
 bool Analyzer::visitInst(Instruction *I) {
   bool ret = false;
   auto &II = instInfoMap[I];
+  auto &BI = blockInfoMap[I->getParent()];
+
+  // 1) Read flow types from predecessor blocks
+  for (auto &VT : II) {
+    auto *flowTy = BI.getFlowValTy(VT.V);
+    if (flowTy != nullptr) {
+      ret |= II.updateValTyCompat(VT.V, flowTy);
+    }
+  }
+
+  // 2) Update from globals
   for (auto &VT : II) {
     ret |= updateFromGlobal(I, VT.V);
   }
@@ -563,6 +603,15 @@ bool Analyzer::visitInst(Instruction *I) {
     ret |= visitSelectInst(cast<SelectInst>(I));
   }
 
+  // 3) Write back to flow map for successors
+  for (auto &VT : II) {
+    BI.updateFlowValTy(VT.V, VT.T);
+  }
+
+  // if (debug) {
+  //   llvm::errs() << I->getOpcodeName() << (ret ? " changed\n" : "\n");
+  // }
+
   return ret;
 }
 
@@ -580,17 +629,34 @@ void Analyzer::visitModule(Module *M) {
     fnWorkList.push(&F);
   }
 
+  // Iterate until fixpoint: propagate type info between functions via globals
   while (!fnWorkList.empty()) {
     while (!fnWorkList.empty()) {
       auto *F = fnWorkList.pop();
       visitFn(F);
     }
+    // Check if any global info changed, and reanalyze affected functions
     for (auto &entry : globalInfoMap) {
       auto &GI = entry.second;
       if (GI.changed) {
         GI.changed = false;
+        bool isDataGlobal = !isa<llvm::Function>(entry.first);
         for (auto *F : GI.fnList) {
-          fnWorkList.push(F);
+          if (isDataGlobal) {
+            auto &FI = fnInfoMap[F];
+            bool needsReanalysis = false;
+            for (auto &gEntry : FI.globalTyMap) {
+              if (!gEntry.second->getNestTy()->complete()) {
+                needsReanalysis = true;
+                break;
+              }
+            }
+            if (needsReanalysis || FI.globalTyMap.empty()) {
+              fnWorkList.push(F);
+            }
+          } else {
+            fnWorkList.push(F);
+          }
         }
       }
     }
@@ -598,19 +664,14 @@ void Analyzer::visitModule(Module *M) {
 }
 
 // ============================================================
-// visitFn - optimized: only push entry block into worklist
+// visitFn - fixpoint iteration over blocks
 // ============================================================
 
 void Analyzer::visitFn(Function *F) {
   if (F->isDeclaration()) return;
 
-  auto *FTimer = new llvm::Timer(F->getName(),
-      "Fn \"" + F->getName().str() + "\" Analysis Timing",
-      stat->fnTimerGroup);
-  FTimer->startTimer();
-
-  errs() << "-> Function: " << F->getName() << "\n";
-  debug = F->getName() == "----";
+  errs() << " -> " << F->getName() << "\n";
+  debug = false;
 
   auto &FI = fnInfoMap[F];
   auto *FT = globalInfoMap[F].getFnTy();
@@ -619,26 +680,36 @@ void Analyzer::visitFn(Function *F) {
     auto *T = FT->getArgTy(i);
     FI.updateEntryValTy(A, T);
   }
-  FI.blockWorkList.push(&F->front());
 
+  // First pass: push all blocks into worklist
+  for (auto &B : *F) {
+    FI.blockWorkList.push(&B);
+  }
+
+  // Fixpoint: iterate blocks until no changes propagate
   while (!FI.blockWorkList.empty()) {
     bool changed = false;
     while (!FI.blockWorkList.empty()) {
       auto *B = FI.blockWorkList.pop();
       changed |= visitBlock(B);
     }
+    // If types changed inside the function, check if return types
+    // affected entry types, which may require re-visiting entry block.
     if (changed) {
       changed = false;
-      // Re-add entry block to continue convergence
-      FI.blockWorkList.push(&F->front());
+      bool entryChanged = false;
       for (auto &B : *F) {
         if (blockInfoMap[&B].isRetBlock()) {
-          FI.updateEntryValTyCompat(blockInfoMap[&B]);
+          entryChanged |= FI.updateEntryValTyCompat(blockInfoMap[&B]);
         }
+      }
+      if (entryChanged) {
+        FI.blockWorkList.push(&F->front());
       }
     }
   }
 
+  // Update function argument types in globalInfoMap (for inter-procedural fixpoint)
   for (auto &entry : FI.entryValTyMap) {
     auto *V = entry.first;
     auto *T = entry.second;
@@ -649,8 +720,6 @@ void Analyzer::visitFn(Function *F) {
       }
     }
   }
-
-  FTimer->stopTimer();
 }
 
 // ============================================================
@@ -661,18 +730,10 @@ bool Analyzer::visitBlock(BasicBlock *B) {
   auto &BI = blockInfoMap[B];
   auto *F = B->getParent();
   if (BI.isEntryBlock()) {
-    if (debug) {
-      errs() << ">> Entry block get function arguments\n";
-    }
     for (auto &entry : fnInfoMap[F].entryValTyMap) {
       auto *V = entry.first;
       auto *T = entry.second;
       BI.updateFlowValTyCompat(V, T);
-      if (debug) {
-        errs() << "  ";
-        V->printAsOperand(errs(), false);
-        errs() << ": " << T->toString() << "\n";
-      }
     }
   } else {
     for (auto *IB : BI.inBlock) {
@@ -684,21 +745,15 @@ bool Analyzer::visitBlock(BasicBlock *B) {
     }
   }
 
-  if (debug) {
-    errs() << "\n-> Enter BasicBlock: ";
-    B->printAsOperand(errs(), false);
-    errs() << "\n";
-    for (auto &entry : BI.flowValTyMap) {
-      auto *V = entry.first;
-      errs() << "  ";
-      V->printAsOperand(errs(), false);
-      errs() << ": " << entry.second->toString() << "\n";
-    }
-  }
-
   bool changed = false;
   for (auto &I : *B) {
     changed |= visitInst(&I);
+  }
+
+  if (changed) {
+    for (auto *OB : BI.outBlock) {
+      fnInfoMap[F].blockWorkList.push(OB);
+    }
   }
 
   return changed;
@@ -711,12 +766,11 @@ bool Analyzer::visitBlock(BasicBlock *B) {
 const PType *Analyzer::getValTy(Instruction *I, Value *V) const {
   auto &II = instInfoMap.at(I);
   auto *IVT = II.getValTy(V);
-  if (IVT == nullptr) {
-    return this->getGlobalTy(V);
-  } else {
-    return IVT;
-  }
-  return nullptr;
+  if (IVT != nullptr) return IVT;
+  auto *GT = this->getGlobalTy(V);
+  if (GT != nullptr) return GT;
+  // Fallback: V was not tracked (likely PPlainTy), reconstruct from LLVM IR
+  return pool.fromLLVMTy(V->getType());
 }
 
 const PStructTy *Analyzer::getGlobalStructTy(string name) const {

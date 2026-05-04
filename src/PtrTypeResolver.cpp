@@ -25,14 +25,13 @@ llvm::PreservedAnalyses PtrTypeResolver::run(
   llvm::outs() << "Function: " << stat.fnCnt << "\n";
   llvm::outs() << "Instruction: " << stat.instCnt << "\n";
   llvm::outs() << "Source: " << stat.src << "\n";
-  llvm::outs() << "Detect: " << stat.detect << "\n";
   llvm::outs() << "Correct: " << stat.correct << "\n";
   llvm::outs() << "\n-----------------------------\n";
 
-  PTimer.startTimer();
-  Printer printer(llvm::outs(), &analyzer);
-  printer.printModule(&M);
-  PTimer.stopTimer();
+  // PTimer.startTimer();
+  // Printer printer(llvm::outs(), &analyzer);
+  // printer.printModule(&M);
+  // PTimer.stopTimer();
   
   stat.moduleTimerGroup.print(llvm::outs());
   

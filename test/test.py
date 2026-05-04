@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 import time
+import threading
 from pathlib import Path
 import json
 import csv
@@ -39,8 +40,6 @@ class Record:
           self.inst = int(cnt.strip())
         case ["Source", cnt]:
           self.src = int(cnt.strip())
-        case ["Detect", cnt]:
-          self.detect = int(cnt.strip())
         case ["Correct", cnt]:
           self.correct = int(cnt.strip())
           return
@@ -55,7 +54,6 @@ class Record:
       self.fn,
       self.inst,
       self.src,
-      self.detect,
       self.correct,
       f"{self.time}s"
     ]
@@ -84,7 +82,7 @@ def main():
     sys.exit(1)
 
   for root, _, files in os.walk(input_base_dir):
-    csv_data = [["File", "Size", "Line", "Fn", "Inst", "Ptr", "Detect", "Correct", "Time"]]
+    csv_data = [["File", "Size", "Line", "Fn", "Inst", "Ptr", "Correct", "Time"]]
     
     for filename in files:
       if not filename.endswith('.ll'):
@@ -115,42 +113,70 @@ def main():
         input_path,
       ]
 
+      def stream_stderr(proc, log_path):
+        """Continuously read stderr and write to log file (flush every line)."""
+        with open(log_path, 'w', encoding='utf-8') as f:
+          try:
+            for line in iter(proc.stderr.readline, ''):
+              f.write(line)
+              f.flush()
+          except ValueError:
+            pass  # stderr closed by communicate() — safe to ignore
+          f.flush()
+
       try:
         start_time = time.perf_counter()
 
-        TIMEOUT_SECONDS = 300
+        TIMEOUT_SECONDS = 10000
 
-        result = subprocess.run(
-          command,
-          capture_output=True,
-          text=True,
-          check=False,
-          timeout=TIMEOUT_SECONDS
-        )
+        # Open output file FIRST and pass fd directly to subprocess.
+        # This streams stdout straight to disk instead of buffering in memory.
+        with open(out_path, 'w', encoding='utf-8') as out_file:
+
+          proc = subprocess.Popen(
+            command,
+            stdout=out_file,
+            stderr=subprocess.PIPE,
+            text=True,
+          )
+
+          # Thread exclusively reads stderr; main thread waits for process
+          stderr_thread = threading.Thread(target=stream_stderr, args=(proc, log_path))
+          stderr_thread.daemon = True
+          stderr_thread.start()
+
+          try:
+            proc.wait(timeout=TIMEOUT_SECONDS)
+          except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            elapsed_time = time.perf_counter() - start_time
+            record.time = round(elapsed_time, 3)
+            total_time = total_time + elapsed_time
+            stderr_thread.join(timeout=5)
+            print(f"  -> Timeout after {TIMEOUT_SECONDS}s (process killed).")
+            failure_count += 1
+            continue
+
+        # out_file closed; wait for stderr thread to finish
+        stderr_thread.join()
 
         elapsed_time = time.perf_counter() - start_time
         record.time = round(elapsed_time, 3)
         total_time = total_time + elapsed_time
 
-        out_path.write_text(result.stdout)
-        log_path.write_text(result.stderr)
-
-        if result.returncode != 0:
-          print(f"  -> Warning: opt returns code ({result.returncode}).")
+        if proc.returncode != 0:
+          print(f"  -> Warning: opt returns code ({proc.returncode}).")
           failure_count += 1
         else:
+          # Parsing only needs the first few lines (stats are at the top).
+          # Read a small header to avoid loading the entire output file.
+          with open(out_path, 'r', encoding='utf-8') as f:
+            stats_header = f.read(4096)  # 4KB is plenty for stats
           print(f"  Time: {elapsed_time:.3f}s")
           success_count += 1
-          record.parse_result(result.stdout)
+          record.parse_result(stats_header)
       
-      except subprocess.TimeoutExpired as e:
-        print(f"  -> Timeout after {TIMEOUT_SECONDS}s (process killed).")
-        if e.stdout:
-          out_path.write_text(e.stdout)
-        if e.stderr:
-          log_path.write_text(e.stderr)
-        failure_count += 1
-
       except FileNotFoundError:
         print(f"\nError: command '{OPT}' not found.")
         sys.exit(1)

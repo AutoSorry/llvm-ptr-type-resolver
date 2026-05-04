@@ -23,7 +23,7 @@ using llvm::DenseMap;
 // Forward declare TypePool
 class TypePool;
 
-enum TypeID { Uk, Plain, Ptr, Array, Struct, Vector, Fn };
+enum TypeID { Uk, Void, Plain, Ptr, Array, Struct, Vector, Fn };
 
 // ============================================================
 // PType — Immutable base class for type representations
@@ -34,28 +34,34 @@ class PType {
 
 protected:
   TypeID id;
-  mutable string cachedToString;
-  mutable bool toStringValid;
   mutable size_t cachedHash;
-
-  // Only TypePool can construct/cache hash & toString
-  void computeHashAndString();
+  mutable string toStringCache;
+  mutable bool toStringCached;
 
   PType()
-    : id(TypeID::Uk), toStringValid(false), cachedHash(0) {}
+    : id(TypeID::Uk), cachedHash(0), toStringCached(false) {}
 
 public:
   PType(const PType &) = delete;
   PType &operator=(const PType &) = delete;
   virtual ~PType() = default;
 
-  virtual string toString() const;
+  // toString() is now non-virtual with caching.
+  // Subclasses override computeToString() instead.
+  const string &toString() const {
+    if (toStringCached) return toStringCache;
+    toStringCache = computeToString();
+    toStringCached = true;
+    return toStringCache;
+  }
+  virtual string computeToString() const;
   virtual size_t getHash() const;
   virtual bool structureEquals(const PType &other) const;
   virtual bool hasNestTy() const { return false; }
   virtual const PType *getNestTy(size_t = 0) const { return nullptr; }
   virtual bool compatWith(const PType &) const { return false; }
   virtual bool complete() const { return false; }
+  virtual bool isOpaque() const { return false; }
   virtual size_t getElementCnt() const { return 0u; }
 
   // With type pooling, structural equality = pointer equality
@@ -70,6 +76,7 @@ public:
   bool updateNestTy(const PType *, size_t = 0) { return false; }
 
   bool isPlainTy() const { return id == TypeID::Plain; }
+  bool isVoidTy()  const { return id == TypeID::Void; }
   bool isPtrTy()   const { return id == TypeID::Ptr; }
   bool isArrayTy() const { return id == TypeID::Array; }
   bool isStructTy() const { return id == TypeID::Struct; }
@@ -85,14 +92,28 @@ public:
 };
 
 // ============================================================
-// PUkTy
+// PUkTy — Unknown type (incomplete, placeholder during resolution)
 // ============================================================
 
 class PUkTy : public PType {
 public:
   PUkTy() { id = TypeID::Uk; }
-  string toString() const override { return "uk"; }
+  string computeToString() const override { return "i8"; }
   bool compatWith(const PType &ty) const override { return !ty.isUkTy(); }
+  bool structureEquals(const PType &other) const override;
+  size_t getHash() const override;
+};
+
+// ============================================================
+// PVoidTy — Void type (complete, used for void return types)
+// ============================================================
+
+class PVoidTy : public PType {
+public:
+  PVoidTy() { id = TypeID::Void; }
+  string computeToString() const override { return "void"; }
+  bool complete() const override { return true; }
+  bool compatWith(const PType &ty) const override;
   bool structureEquals(const PType &other) const override;
   size_t getHash() const override;
 };
@@ -108,7 +129,7 @@ public:
   PPlainTy(llvm::Type *ty);
   explicit PPlainTy(string ty) : plainTy(ty) { id = TypeID::Plain; }
   const string &getPlainTy() const { return plainTy; }
-  string toString() const override { return plainTy; }
+  string computeToString() const override { return plainTy; }
   bool complete() const override { return true; }
   bool structureEquals(const PType &other) const override;
   size_t getHash() const override;
@@ -128,7 +149,7 @@ public:
   bool hasNestTy() const override { return true; }
   const PType *getNestTy(size_t = 0) const override { return pointeeTy; }
   bool complete() const override { return pointeeTy->complete(); }
-  string toString() const override;
+  string computeToString() const override;
   bool structureEquals(const PType &other) const override;
   size_t getHash() const override;
   bool compatWith(const PType &ty) const override;
@@ -149,7 +170,7 @@ public:
   bool hasNestTy() const override { return true; }
   const PType *getNestTy(size_t = 0) const override { return elementTy; }
   bool complete() const override { return elementTy->complete(); }
-  string toString() const override;
+  string computeToString() const override;
   bool structureEquals(const PType &other) const override;
   size_t getHash() const override;
   bool compatWith(const PType &ty) const override;
@@ -172,7 +193,7 @@ public:
   bool hasNestTy() const override { return true; }
   const PType *getNestTy(size_t = 0) const override { return elementTy; }
   bool complete() const override { return elementTy->complete(); }
-  string toString() const override;
+  string computeToString() const override;
   bool structureEquals(const PType &other) const override;
   size_t getHash() const override;
   bool compatWith(const PType &ty) const override;
@@ -194,13 +215,13 @@ public:
 
   const string &getName() const { return name; }
   bool hasName() const { return name != ""; }
-  bool isOpaque() const { return opaque; }
+  bool isOpaque() const override { return opaque; }
   size_t getElementCnt() const override { return elementTy.size(); }
   const PType *getElementType(size_t idx) const { return elementTy[idx]; }
   bool hasNestTy() const override { return true; }
   const PType *getNestTy(size_t index = 0) const override;
   bool complete() const override;
-  string toString() const override;
+  string computeToString() const override;
   bool structureEquals(const PType &other) const override;
   size_t getHash() const override;
   bool compatWith(const PType &ty) const override;
@@ -229,7 +250,7 @@ public:
   size_t getArgCnt() const { return argTy.size(); }
   bool isVarArg() const { return varArg; }
   bool complete() const override { return true; }
-  string toString() const override;
+  string computeToString() const override;
   bool structureEquals(const PType &other) const override;
   size_t getHash() const override;
 
@@ -249,6 +270,7 @@ class TypePool {
 
   // Special cached singletons
   const PUkTy *ukTyCache;
+  const PVoidTy *voidTyCache;
 
   // Internal helper: compute hash and toString, then insert into pool
   const PType *doIntern(unique_ptr<PType> ty);
@@ -259,6 +281,7 @@ public:
 
   // Default singletons
   const PUkTy *getUkTy();
+  const PVoidTy *getVoidTy();
 
   // Factory: construct + intern
   const PPlainTy *getPlainTy(const string &s);

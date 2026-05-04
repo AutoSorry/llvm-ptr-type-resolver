@@ -6,7 +6,7 @@ namespace ptr {
 // PType base — default implementations
 // ============================================================
 
-string PType::toString() const {
+string PType::computeToString() const {
   return "";
 }
 
@@ -31,6 +31,26 @@ size_t PUkTy::getHash() const {
 
 bool PUkTy::structureEquals(const PType &other) const {
   return other.isUkTy();
+}
+
+// ============================================================
+// PVoidTy
+// ============================================================
+
+size_t PVoidTy::getHash() const {
+  if (cachedHash == 0) {
+    cachedHash = static_cast<size_t>(TypeID::Void);
+  }
+  return cachedHash;
+}
+
+bool PVoidTy::structureEquals(const PType &other) const {
+  return other.isVoidTy();
+}
+
+bool PVoidTy::compatWith(const PType &ty) const {
+  // void is compatible with void only
+  return ty.isVoidTy();
 }
 
 // ============================================================
@@ -94,12 +114,8 @@ PPtrTy::PPtrTy(const PType *pointee)
   id = TypeID::Ptr;
 }
 
-string PPtrTy::toString() const {
-  if (!toStringValid) {
-    cachedToString = pointeeTy->toString() + "*";
-    toStringValid = true;
-  }
-  return cachedToString;
+string PPtrTy::computeToString() const {
+  return pointeeTy->toString() + "*";
 }
 
 size_t PPtrTy::getHash() const {
@@ -132,13 +148,9 @@ PArrayTy::PArrayTy(size_t cnt, const PType *element)
   id = TypeID::Array;
 }
 
-string PArrayTy::toString() const {
-  if (!toStringValid) {
-    cachedToString = "[" + std::to_string(elementCnt) + " x " +
-                     elementTy->toString() + "]";
-    toStringValid = true;
-  }
-  return cachedToString;
+string PArrayTy::computeToString() const {
+  return "[" + std::to_string(elementCnt) + " x " +
+         elementTy->toString() + "]";
 }
 
 size_t PArrayTy::getHash() const {
@@ -174,18 +186,14 @@ PVectorTy::PVectorTy(bool fixed_, size_t cnt, const PType *element)
   id = TypeID::Vector;
 }
 
-string PVectorTy::toString() const {
-  if (!toStringValid) {
-    if (fixed) {
-      cachedToString = "<" + std::to_string(elementCnt) + " x " +
-                       elementTy->toString() + ">";
-    } else {
-      cachedToString = "<vscale x " + std::to_string(elementCnt) + " x " +
-                       elementTy->toString() + ">";
-    }
-    toStringValid = true;
+string PVectorTy::computeToString() const {
+  if (fixed) {
+    return "<" + std::to_string(elementCnt) + " x " +
+           elementTy->toString() + ">";
+  } else {
+    return "<vscale x " + std::to_string(elementCnt) + " x " +
+           elementTy->toString() + ">";
   }
-  return cachedToString;
 }
 
 size_t PVectorTy::getHash() const {
@@ -256,22 +264,18 @@ bool PStructTy::complete() const {
   return true;
 }
 
-string PStructTy::toString() const {
-  if (!toStringValid) {
-    if (name != "") {
-      cachedToString = "%" + name;
-    } else {
-      string str = "{";
-      for (auto &eTy : elementTy) {
-        if (str != "{") str = str + ",";
-        str = str + " " + eTy->toString();
-      }
-      str = str + " }";
-      cachedToString = str;
+string PStructTy::computeToString() const {
+  if (name != "") {
+    return "%" + name;
+  } else {
+    string str = "{";
+    for (auto &eTy : elementTy) {
+      if (str != "{") str = str + ",";
+      str = str + " " + eTy->toString();
     }
-    toStringValid = true;
+    str = str + " }";
+    return str;
   }
-  return cachedToString;
 }
 
 size_t PStructTy::getHash() const {
@@ -326,18 +330,14 @@ PFnTy::PFnTy(llvm::Function *F, const PType *ret,
   name = F->getName().str();
 }
 
-string PFnTy::toString() const {
-  if (!toStringValid) {
-    string str = "";
-    for (auto i = 0u; i < argTy.size(); i++) {
-      if (i > 0) str = str + ", ";
-      str = str + argTy[i]->toString();
-    }
-    if (varArg) str = str + ", ...";
-    cachedToString = retTy->toString() + " (" + str + ")";
-    toStringValid = true;
+string PFnTy::computeToString() const {
+  string str = "";
+  for (auto i = 0u; i < argTy.size(); i++) {
+    if (i > 0) str = str + ", ";
+    str = str + argTy[i]->toString();
   }
-  return cachedToString;
+  if (varArg) str = str + ", ...";
+  return retTy->toString() + " (" + str + ")";
 }
 
 size_t PFnTy::getHash() const {
@@ -387,7 +387,7 @@ const PType *PType::fromLLVMTy(llvm::Type *ty) {
     auto cnt = vTy->getElementCount().getFixedValue();
     return new PVectorTy(!vTy->isScalableTy(), cnt, eTy);
   } else if (ty->isVoidTy()) {
-    return new PPlainTy("void");
+    return new PVoidTy();
   }
   return new PPlainTy(ty);
 }
@@ -400,13 +400,20 @@ TypePool::TypePool() {
   // Pre-intern the UkTy singleton
   auto uk = make_unique<PUkTy>();
   uk->cachedHash = static_cast<size_t>(TypeID::Uk);
-  uk->toStringValid = true;
-  uk->cachedToString = "uk";
   ukTyCache = static_cast<const PUkTy*>(doIntern(std::move(uk)));
+
+  // Pre-intern the VoidTy singleton
+  auto vt = make_unique<PVoidTy>();
+  vt->cachedHash = static_cast<size_t>(TypeID::Void);
+  voidTyCache = static_cast<const PVoidTy*>(doIntern(std::move(vt)));
 }
 
 const PUkTy *TypePool::getUkTy() {
   return ukTyCache;
+}
+
+const PVoidTy *TypePool::getVoidTy() {
+  return voidTyCache;
 }
 
 const PType *TypePool::doIntern(unique_ptr<PType> ty) {
@@ -559,7 +566,7 @@ const PType *TypePool::fromLLVMTy(llvm::Type *ty) {
     auto cnt = vTy->getElementCount().getFixedValue();
     return getVectorTy(!vTy->isScalableTy(), cnt, eTy);
   } else if (ty->isVoidTy()) {
-    return getPlainTy("void");
+    return getVoidTy();
   }
   return getPlainTyFromLLVM(ty);
 }
