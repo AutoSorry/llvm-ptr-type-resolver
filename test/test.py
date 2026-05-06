@@ -1,7 +1,9 @@
+import argparse
 import os
 import subprocess
 import sys
 import time
+import threading
 from pathlib import Path
 import json
 import csv
@@ -10,7 +12,6 @@ from dataclasses import dataclass
 INPUT_DIR = './ll'
 OUT_DIR = './out'
 LOG_DIR = './log'
-CSV_DIR = './csv'
 
 OPT = "/usr/bin/opt-18"
 PASS_LIB = "-load-pass-plugin=../build/libPtrTypeResolver.so"
@@ -39,8 +40,6 @@ class Record:
           self.inst = int(cnt.strip())
         case ["Source", cnt]:
           self.src = int(cnt.strip())
-        case ["Detect", cnt]:
-          self.detect = int(cnt.strip())
         case ["Correct", cnt]:
           self.correct = int(cnt.strip())
           return
@@ -55,27 +54,35 @@ class Record:
       self.fn,
       self.inst,
       self.src,
-      self.detect,
       self.correct,
       f"{self.time}s"
     ]
       
 
 def main():
+  parser = argparse.ArgumentParser(description="Process LLVM bitcode files for a specific project.")
+  parser.add_argument("project", help="The name of the project (folder name in ./ll)")
+  args = parser.parse_args()
+
+  project_name = args.project
+  input_base_dir = Path('./ll') / project_name
+  out_base_dir = Path('./out') / project_name
+  log_base_dir = Path('./log') / project_name
+
   success_count = 0
   failure_count = 0
   file_count = 0
   total_time = 0.0
 
-  Path(OUT_DIR).mkdir(parents=True, exist_ok=True)
-  Path(LOG_DIR).mkdir(parents=True, exist_ok=True)
+  out_base_dir.mkdir(parents=True, exist_ok=True)
+  log_base_dir.mkdir(parents=True, exist_ok=True)
 
   if not Path(OPT).exists():
     print(f"Error: {OPT} not found")
     sys.exit(1)
 
-  for root, _, files in os.walk(INPUT_DIR):
-    csv_data = [["File", "Size", "Line", "Fn", "Inst", "Ptr", "Detect", "Correct", "Time"]]
+  for root, _, files in os.walk(input_base_dir):
+    csv_data = [["File", "Size", "Line", "Fn", "Inst", "Ptr", "Correct", "Time"]]
     
     for filename in files:
       if not filename.endswith('.ll'):
@@ -86,12 +93,12 @@ def main():
 
       file_count += 1
       input_path = Path(root) / filename
-      rel_path = input_path.relative_to(INPUT_DIR)
+      rel_path = input_path.relative_to(input_base_dir)
 
       record.size = os.path.getsize(input_path)
       
-      out_path = Path(OUT_DIR) / rel_path.with_suffix('.txt')
-      log_path = Path(LOG_DIR) / rel_path.with_suffix('.txt')
+      out_path = out_base_dir / rel_path.with_suffix('.txt')
+      log_path = log_base_dir / rel_path.with_suffix('.txt')
       
       out_path.parent.mkdir(parents=True, exist_ok=True)
       log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -106,30 +113,69 @@ def main():
         input_path,
       ]
 
+      def stream_stderr(proc, log_path):
+        """Continuously read stderr and write to log file (flush every line)."""
+        with open(log_path, 'w', encoding='utf-8') as f:
+          try:
+            for line in iter(proc.stderr.readline, ''):
+              f.write(line)
+              f.flush()
+          except ValueError:
+            pass  # stderr closed by communicate() — safe to ignore
+          f.flush()
+
       try:
         start_time = time.perf_counter()
 
-        result = subprocess.run(
-          command,
-          capture_output=True,
-          text=True,
-          check=False
-        )
+        TIMEOUT_SECONDS = 10000
+
+        # Open output file FIRST and pass fd directly to subprocess.
+        # This streams stdout straight to disk instead of buffering in memory.
+        with open(out_path, 'w', encoding='utf-8') as out_file:
+
+          proc = subprocess.Popen(
+            command,
+            stdout=out_file,
+            stderr=subprocess.PIPE,
+            text=True,
+          )
+
+          # Thread exclusively reads stderr; main thread waits for process
+          stderr_thread = threading.Thread(target=stream_stderr, args=(proc, log_path))
+          stderr_thread.daemon = True
+          stderr_thread.start()
+
+          try:
+            proc.wait(timeout=TIMEOUT_SECONDS)
+          except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            elapsed_time = time.perf_counter() - start_time
+            record.time = round(elapsed_time, 3)
+            total_time = total_time + elapsed_time
+            stderr_thread.join(timeout=5)
+            print(f"  -> Timeout after {TIMEOUT_SECONDS}s (process killed).")
+            failure_count += 1
+            continue
+
+        # out_file closed; wait for stderr thread to finish
+        stderr_thread.join()
 
         elapsed_time = time.perf_counter() - start_time
         record.time = round(elapsed_time, 3)
         total_time = total_time + elapsed_time
 
-        out_path.write_text(result.stdout)
-        log_path.write_text(result.stderr)
-
-        if result.returncode != 0:
-          print(f"  -> Warning: opt returns code ({result.returncode}).")
+        if proc.returncode != 0:
+          print(f"  -> Warning: opt returns code ({proc.returncode}).")
           failure_count += 1
         else:
+          # Parsing only needs the first few lines (stats are at the top).
+          # Read a small header to avoid loading the entire output file.
+          with open(out_path, 'r', encoding='utf-8') as f:
+            stats_header = f.read(4096)  # 4KB is plenty for stats
           print(f"  Time: {elapsed_time:.3f}s")
           success_count += 1
-          record.parse_result(result.stdout)
+          record.parse_result(stats_header)
       
       except FileNotFoundError:
         print(f"\nError: command '{OPT}' not found.")
@@ -161,7 +207,7 @@ def main():
 
   print("-" * 50)
   if file_count == 0:
-    print(f"No .ll found in '{INPUT_DIR}'.")
+    print(f"No .ll found in '{input_base_dir}'.")
   else:
     print("Processed.")
     print(f"File count: {file_count}")

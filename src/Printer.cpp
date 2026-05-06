@@ -2,65 +2,65 @@
 
 namespace ptr {
 
-void Printer::printValTy(Instruction *I, Value *V) const {
-  OS << AZ->getValTy(I, V)->toString();
-  OS << " ";
-  V->printAsOperand(OS, false);
+void Printer::printValTy(Instruction *I, Value *V) {
+  stream << AZ->getValTy(I, V)->toString();
+  stream << " ";
+  V->printAsOperand(stream, false);
 }
 
-void Printer::printGlobalValTy(Value *V) const {
-  OS << AZ->getGlobalTy(V)->toString();
-  OS << " ";
-  V->printAsOperand(OS, false);
+void Printer::printGlobalValTy(Value *V) {
+  stream << AZ->getGlobalTy(V)->toString();
+  stream << " ";
+  V->printAsOperand(stream, false);
 }
 
-void Printer::printFn(Function *F) const {
+void Printer::printFn(Function *F) {
   if (F->isDeclaration()) {
-    OS << "declare ";
+    stream << "declare ";
   } else {
-    OS << "define ";
+    stream << "define ";
   }
 
   auto FT = AZ->getFnTy(F);
-  OS << FT->getRetTy()->toString() << " @" << F->getName() << "(";
+  stream << FT->getRetTy()->toString() << " @" << F->getName() << "(";
 
   for (auto i = 0u; i < F->arg_size(); i++) {
     if (i > 0) {
-      OS << ", ";
+      stream << ", ";
     }
-    OS << FT->getArgTy(i)->toString() << " ";
-    F->getArg(i)->printAsOperand(OS, false);
+    stream << FT->getArgTy(i)->toString() << " ";
+    F->getArg(i)->printAsOperand(stream, false);
   }
-  OS << ") ";
+  stream << ") ";
 
   if (F->isDeclaration()) {
-    OS << "\n\n";
+    stream << "\n\n";
   } else {
     for (BasicBlock &B : *F) {
       printBlock(&B);
     }
-    OS << "}\n\n";
+    stream << "}\n\n";
   }
 }
 
-void Printer::printBlock(BasicBlock *B) const {
-  B->printAsOperand(OS, false);
+void Printer::printBlock(BasicBlock *B) {
+  B->printAsOperand(stream, false);
   if (B->isEntryBlock()) {
-    OS << " {\n";
+    stream << " {\n";
   } else {
-    OS << ":\n";
+    stream << ":\n";
   }
   for (Instruction &I : *B) {
     printInst(&I);
   }
 }
 
-void Printer::printInst(Instruction *I) const {
+void Printer::printInst(Instruction *I) {
   if (I->isDebugOrPseudoInst()) {
     return;
   }
   
-  OS << "  ";
+  stream << "  ";
   switch (I->getOpcode()) {
   case Instruction::Ret:
     printReturnInst(llvm::cast<llvm::ReturnInst>(I));
@@ -143,265 +143,270 @@ void Printer::printInst(Instruction *I) const {
   default:
     printCommonInst(I);
   }
-  OS << "\n";
+  stream << "\n";
 }
 
-void Printer::printCommonInst(Instruction *I) const {
+void Printer::printCommonInst(Instruction *I) {
   if (!I->getType()->isVoidTy()) {
-    I->printAsOperand(OS, false);
-    OS << " = ";
+    I->printAsOperand(stream, false);
+    stream << " = ";
   }
-  OS << I->getOpcodeName();
+  stream << I->getOpcodeName();
   for (auto i = 0u; i < I->getNumOperands(); i++) {
     if (i > 0) {
-      OS << ",";
+      stream << ",";
     }
-    OS << " ";
+    stream << " ";
     printValTy(I, I->getOperand(i));
   }
 }
 
-void Printer::printCallBase(llvm::CallBase *I) const {
+void Printer::printCallBase(llvm::CallBase *I) {
   if (!I->getType()->isVoidTy()) {
-    I->printAsOperand(OS, false);
-    OS << " = ";
+    I->printAsOperand(stream, false);
+    stream << " = ";
   }
-  OS << I->getOpcodeName() << " ";
+  stream << I->getOpcodeName() << " ";
 
   if (I->isIndirectCall() || I->isInlineAsm()) {
     printValTy(I, I->getCalledOperand());
   } else {
     auto F = I->getCalledFunction();
-    OS << AZ->getFnTy(F)->toString() << " " << F->getName();
+    stream << AZ->getFnTy(F)->toString() << " " << F->getName();
   }
 
-  OS << "(";
+  stream << "(";
   for (auto i = 0u; i < I->arg_size(); i++) {
     auto arg = I->getArgOperand(i);
     if (i > 0) {
-      OS << ", ";
+      stream << ", ";
     }
     printValTy(I, arg);
   }
-  OS << ")";
+  stream << ")";
 }
 
-void Printer::printReturnInst(llvm::ReturnInst *I) const {
-  OS << "ret ";
+void Printer::printReturnInst(llvm::ReturnInst *I) {
+  stream << "ret ";
   auto val = I->getReturnValue();
   if (val == nullptr) {
-    OS << "void";
+    stream << "void";
   } else {
     printValTy(I, val);
   }
 }
 
-void Printer::printSwitchInst(llvm::SwitchInst *I) const {
-  OS << "switch ";
+void Printer::printSwitchInst(llvm::SwitchInst *I) {
+  stream << "switch ";
   printValTy(I, I->getCondition());
-  OS << " ";
+  stream << " ";
   printValTy(I, I->getDefaultDest());
-  OS << " [ ";
+  stream << " [ ";
   for (auto &C : I->cases()) {
     printValTy(I, C.getCaseValue());
-    OS << " ";
+    stream << " ";
     printValTy(I, C.getCaseSuccessor());
-    OS << " ";
+    stream << " ";
   }
-  OS << "]";
+  stream << "]";
 }
 
-void Printer::printIndirectBrInst(llvm::IndirectBrInst *I) const {
-  OS << "indirectbr ";
+void Printer::printIndirectBrInst(llvm::IndirectBrInst *I) {
+  stream << "indirectbr ";
   printValTy(I, I->getAddress());
-  OS << ", [";
+  stream << ", [";
   for (auto i = 0u; i < I->getNumSuccessors(); i++) {
     if (i != 0) {
-      OS << ",";
+      stream << ",";
     }
     printValTy(I, I->getSuccessor(i));
   }
 }
 
-void Printer::printBinaryOpInst(Instruction *I) const {
-  I->printAsOperand(OS, false);
-  OS << " = " << I->getOpcodeName() << " ";
+void Printer::printBinaryOpInst(Instruction *I) {
+  I->printAsOperand(stream, false);
+  stream << " = " << I->getOpcodeName() << " ";
   printValTy(I, I->getOperand(0));
-  OS << ", ";
-  I->getOperand(1)->printAsOperand(OS, false);
+  stream << ", ";
+  I->getOperand(1)->printAsOperand(stream, false);
 }
 
-void Printer::printExtractValueInst(llvm::ExtractValueInst *I) const {
-  I->printAsOperand(OS, false);
-  OS << " = " << I->getOpcodeName() << " ";
+void Printer::printExtractValueInst(llvm::ExtractValueInst *I) {
+  I->printAsOperand(stream, false);
+  stream << " = " << I->getOpcodeName() << " ";
   printValTy(I, I->getAggregateOperand());
   for (auto i : I->indices()) {
-    OS << ", " << i;
+    stream << ", " << i;
   }
 }
 
-void Printer::printInsertValueInst(llvm::InsertValueInst *I) const {
-  I->printAsOperand(OS, false);
-  OS << " = " << I->getOpcodeName() << " ";
+void Printer::printInsertValueInst(llvm::InsertValueInst *I) {
+  I->printAsOperand(stream, false);
+  stream << " = " << I->getOpcodeName() << " ";
   printValTy(I, I->getAggregateOperand());
   printValTy(I, I->getInsertedValueOperand());
   for (auto i : I->indices()) {
-    OS << ", " << i;
+    stream << ", " << i;
   }
 }
 
-void Printer::printAllocaInst(llvm::AllocaInst *I) const {
-  I->printAsOperand(OS, false);
-  OS << " = " << I->getOpcodeName() << " ";
+void Printer::printAllocaInst(llvm::AllocaInst *I) {
+  I->printAsOperand(stream, false);
+  stream << " = " << I->getOpcodeName() << " ";
   auto VT = AZ->getValTy(I, I);
   auto AT = VT->getNestTy();
-  OS << AT->toString();
+  stream << AT->toString();
   if (I->isArrayAllocation()) {
-    OS << ", ";
+    stream << ", ";
     if (auto size = llvm::dyn_cast<llvm::ConstantInt>(I->getArraySize())) {
-      OS << size->getZExtValue();
+      stream << size->getZExtValue();
     } else {
-      I->getArraySize()->printAsOperand(errs(), false);
+      I->getArraySize()->printAsOperand(stream, false);
     }
   }
 }
 
-void Printer::printLoadInst(llvm::LoadInst *I) const {
-  I->printAsOperand(OS, false);
-  OS << " = " << I->getOpcodeName() << " ";
-  OS << AZ->getValTy(I, I)->toString() << ", ";
+void Printer::printLoadInst(llvm::LoadInst *I) {
+  I->printAsOperand(stream, false);
+  stream << " = " << I->getOpcodeName() << " ";
+  stream << AZ->getValTy(I, I)->toString() << ", ";
   printValTy(I, I->getPointerOperand());
 }
 
-void Printer::printAtomicRMWInst(llvm::AtomicRMWInst *I) const {
-  I->printAsOperand(OS, false);
-  OS << " = " << I->getOpcodeName() << " ";
-  OS << llvm::AtomicRMWInst::getOperationName(I->getOperation());
+void Printer::printAtomicRMWInst(llvm::AtomicRMWInst *I) {
+  I->printAsOperand(stream, false);
+  stream << " = " << I->getOpcodeName() << " ";
+  stream << llvm::AtomicRMWInst::getOperationName(I->getOperation());
   for (auto i = 0u; i < I->getNumOperands(); i++) {
     if (i > 0) {
-      OS << ",";
+      stream << ",";
     }
-    OS << " ";
+    stream << " ";
     printValTy(I, I->getOperand(i));
   }
 }
 
-void Printer::printGetElementPtrInst(llvm::GetElementPtrInst *I) const {
-  I->printAsOperand(OS, false);
-  OS << " = " << I->getOpcodeName() << " ";
+void Printer::printGetElementPtrInst(llvm::GetElementPtrInst *I) {
+  I->printAsOperand(stream, false);
+  stream << " = " << I->getOpcodeName() << " ";
   auto T = AZ->getValTy(I, I->getPointerOperand());
   if (T->isVectorTy()) {
     auto ptrTy = PType::cast<PVectorTy>(T)->getNestTy();
-    OS << ptrTy->getNestTy()->toString();
+    stream << ptrTy->getNestTy()->toString();
   } else if (T->isPtrTy() && T->getNestTy()->isUkTy()) {
-    OS << T->toString();
+    stream << T->toString();
   } else {
-    OS << T->getNestTy()->toString();
+    stream << T->getNestTy()->toString();
   }
   for (auto i = 0u; i < I->getNumOperands(); i++) {
-    OS << ", ";
+    stream << ", ";
     printValTy(I, I->getOperand(i));
   }
 }
 
-void Printer::printTurnToInst(Instruction *I) const {
-  I->printAsOperand(OS, false);
-  OS << " = " << I->getOpcodeName() << " ";
+void Printer::printTurnToInst(Instruction *I) {
+  I->printAsOperand(stream, false);
+  stream << " = " << I->getOpcodeName() << " ";
   printValTy(I, I->getOperand(0));
-  OS << " to " << AZ->getValTy(I, I)->toString();
+  stream << " to " << AZ->getValTy(I, I)->toString();
 }
 
-void Printer::printCmpInst(Instruction *I) const {
-  I->printAsOperand(OS, false);
-  OS << " = " << I->getOpcodeName() << " ";
+void Printer::printCmpInst(Instruction *I) {
+  I->printAsOperand(stream, false);
+  stream << " = " << I->getOpcodeName() << " ";
   auto CI = llvm::cast<llvm::CmpInst>(I);
-  OS << CI->getPredicate() << " ";
+  stream << CI->getPredicate() << " ";
   printValTy(I, I->getOperand(0));
-  OS << ", ";
-  I->getOperand(1)->printAsOperand(OS, false);
+  stream << ", ";
+  I->getOperand(1)->printAsOperand(stream, false);
 }
 
-void Printer::printPHINode(llvm::PHINode *I) const {
-  I->printAsOperand(OS, false);
-  OS << " = " << I->getOpcodeName() << " ";
-  OS << AZ->getValTy(I, I)->toString();
+void Printer::printPHINode(llvm::PHINode *I) {
+  I->printAsOperand(stream, false);
+  stream << " = " << I->getOpcodeName() << " ";
+  stream << AZ->getValTy(I, I)->toString();
   for (auto i = 0u; i < I->getNumIncomingValues(); i++) {
     if (i > 0) {
-      OS << ",";
+      stream << ",";
     }
-    OS << " [ ";
-    I->getIncomingValue(i)->printAsOperand(OS, false);
-    OS << ", ";
-    I->getIncomingBlock(i)->printAsOperand(OS, false);
-    OS << " ]";
+    stream << " [ ";
+    I->getIncomingValue(i)->printAsOperand(stream, false);
+    stream << ", ";
+    I->getIncomingBlock(i)->printAsOperand(stream, false);
+    stream << " ]";
   }
 }
 
-void Printer::printInvokeInst(llvm::InvokeInst *I) const {
+void Printer::printInvokeInst(llvm::InvokeInst *I) {
   printCallBase(I);
-  OS << " to ";
+  stream << " to ";
   printValTy(I, I->getOperand(1));
-  OS << " unwind ";
+  stream << " unwind ";
   printValTy(I, I->getOperand(2));
 }
 
-void Printer::printCallBrInst(llvm::CallBrInst *I) const {
+void Printer::printCallBrInst(llvm::CallBrInst *I) {
   printCallBase(I);
-  OS << " to ";
+  stream << " to ";
   printValTy(I, I->getOperand(1));
-  OS << " [";
+  stream << " [";
   for (auto i = 0u; i < I->getNumIndirectDests(); i++) {
-    OS << (i > 0 ? ", " : "");
+    stream << (i > 0 ? ", " : "");
     printValTy(I, I->getIndirectDest(i));
   }
-  OS << "]";
+  stream << "]";
 }
 
-void Printer::printModule(Module *M) const {
+void Printer::printModule(Module *M) {
   for (auto st : M->getIdentifiedStructTypes()) {
-    st->print(OS, false, true);
-    OS << " = type ";
+    st->print(stream, false, true);
+    stream << " = type ";
     if (st->isOpaque()) {
-      OS << "opaque\n";
+      stream << "opaque\n";
     } else {
-      OS << "{ ";
+      stream << "{ ";
       auto pst = AZ->getGlobalStructTy(st->getName().str());
       int cnt = pst->getElementCnt();
       if (cnt != 0) {
-        OS << pst->getNestTy()->toString();
+        stream << pst->getNestTy()->toString();
         for (int i = 1; i < cnt; i++) {
-          OS << ", " << pst->getNestTy(i)->toString();
+          stream << ", " << pst->getNestTy(i)->toString();
         }
-        OS << " ";
+        stream << " ";
       }
-      OS << "}\n";
+      stream << "}\n";
     }
   }
   
   if (M->getIdentifiedStructTypes().size()) {
-    OS << "\n";
+    stream << "\n";
   }
 
   for (auto &gl : M->globals()) {
-    gl.printAsOperand(OS, false);
+    gl.printAsOperand(stream, false);
     if (gl.hasInitializer()) {
-      OS << " = ";
+      stream << " = ";
       printGlobalValTy(gl.getInitializer());
     } else if (gl.isDeclaration()) {
-      OS << " = external global " << AZ->getGlobalTy(&gl)->getNestTy()->toString();
+      stream << " = external global " << AZ->getGlobalTy(&gl)->getNestTy()->toString();
     } else {
-      OS << " = global " << AZ->getGlobalTy(&gl)->getNestTy()->toString();
+      stream << " = global " << AZ->getGlobalTy(&gl)->getNestTy()->toString();
     }
-    OS << "\n";
+    stream << "\n";
   }
 
   if (M->global_size()) {
-    OS << "\n";
+    stream << "\n";
   }
 
   for (Function &F : *M) {
     printFn(&F);
   }
+
+  // Flush batch buffer to actual output stream
+  stream.flush();
+  OS << buf;
+  OS.flush();
 }
 
 }

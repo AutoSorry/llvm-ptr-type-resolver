@@ -19,10 +19,13 @@ def main():
       path = Path(root) / name
       ext = path.suffix
             
-      if (ext == '' and os.access(path, os.X_OK)):
+      if (ext == 'so' or (ext == '' and os.access(path, os.X_OK))):
         bc_file = bc_dir / f"{name}.bc"
         cmd = ['get-bc', '-o', str(bc_file), str(path)]
-        subprocess.run(cmd, capture_output=True)
+        result = subprocess.run(cmd, capture_output=True, text=True)
+
+        if result.returncode != 0:
+          continue
 
         if bc_file.exists():
           ll_file = ll_dir / f"{name}.ll"

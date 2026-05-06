@@ -27,6 +27,9 @@ using llvm::Function;
 using llvm::Module;
 using llvm::StringMap;
 
+// Forward declare TypePool
+class TypePool;
+
 template <typename T>
 class WorkList {
   std::vector<T> list;
@@ -57,34 +60,32 @@ public:
 };
 
 struct GlobalValInfo {
-  unique_ptr<PType> globalTy;
+  const PType *globalTy;
   SetVector<Function *> fnList;
   bool changed;
 
-  GlobalValInfo() = default;
-  GlobalValInfo(const PType *ty) : globalTy(ty->clone()), changed(false) {}
-  void updateNestTyCompat(const PType *ty);
+  GlobalValInfo() : globalTy(nullptr), changed(false) {}
+  GlobalValInfo(const PType *ty) : globalTy(ty), changed(false) {}
   void updateGlobalTyCompat(const PType *ty);
   const PFnTy *getFnTy() const;
-  PFnTy *getFnTy() { return PType::cast<PFnTy>(globalTy->getNestTy()); }
-  PType *nestTy() { return globalTy->getNestTy(); }
-  void updateFnRetTyCompat(const PType *T);
-  void updateFnArgTyCompat(const PType *T, size_t index);
+  const PType *nestTy() { return globalTy->getNestTy(); }
+  void updateFnRetTyCompat(const PType *T, TypePool &pool);
+  void updateFnArgTyCompat(const PType *T, size_t index, TypePool &pool);
 };
 
 struct StructInfo {
-  unique_ptr<PType> structTy;
+  const PType *structTy;
 
-  string name() const { return PType::cast<PStructTy>(structTy.get())->getName(); }
-  bool opaque() const { return PType::cast<PStructTy>(structTy.get())->isOpaque(); }
-  void updateNestTyCompat(const PType *T, size_t index);
+  string name() const { return PType::cast<PStructTy>(structTy)->getName(); }
+  bool opaque() const { return PType::cast<PStructTy>(structTy)->isOpaque(); }
+  void updateNestTyCompat(const PType *T, size_t index, TypePool &pool);
 };
 
 struct ValTyPair {
   Value *V;
-  unique_ptr<PType> T;
+  const PType *T;
 
-  ValTyPair(Value *v, unique_ptr<PType> t);
+  ValTyPair(Value *v, const PType *t);
 };
 
 class InstInfo {
@@ -93,12 +94,9 @@ class InstInfo {
 public:
   InstInfo() = default;
   const PType *getValTy(Value *V) const;
-  PType *getValTy(Value *V);
-  void addValTy(Value *V, unique_ptr<PType> T);
-  bool updateValTy(Value *V, const PType *T);
+  void addValTy(Value *V, const PType *T);
   bool updateValTyCompat(Value *V, const PType *T);
-  bool updateValNestTy(Value *V, const PType *T);
-  bool updateValNestTyCompat(Value *V, const PType *T);
+  bool updateValNestTyCompat(Value *V, const PType *T, TypePool &pool);
   auto begin() const { return valTyPair.begin(); }
   auto end() const { return valTyPair.end(); }
   int find(Value *V) const;
@@ -107,7 +105,7 @@ public:
 struct BlockInfo {
   SetVector<BasicBlock *> inBlock;
   SetVector<BasicBlock *> outBlock;
-  DenseMap<Value *, unique_ptr<PType>> flowValTyMap;
+  DenseMap<Value *, const PType *> flowValTyMap;
 
   bool isRetBlock() const { return outBlock.size() == 0u; }
   bool isEntryBlock() const { return inBlock.size() == 0u; }
@@ -118,38 +116,40 @@ struct BlockInfo {
 
 struct FnInfo {
   WorkList<BasicBlock *> blockWorkList;
-  DenseMap<Value *, unique_ptr<PType>> entryValTyMap;
+  DenseMap<Value *, const PType *> entryValTyMap;
+  DenseMap<Value *, const PType *> globalTyMap;
 
-  void updateEntryValTyCompat(BlockInfo &BI);
+  bool updateEntryValTyCompat(BlockInfo &BI);
   void updateEntryValTy(Value *V, const PType *T);
 };
 
 class ClibInfo {
   struct FnTy {
-    unique_ptr<PType> retTy;
+    const PType *retTy;
     string name;
-    SmallVector<unique_ptr<PType>> argTy;
+    SmallVector<const PType *> argTy;
   };
   StringMap<SmallVector<FnTy>> clibMap;
   DenseMap<const PFnTy *, const FnTy *> signMap;
+  TypePool &pool;
 
 public:
-  ClibInfo();
+  ClibInfo(TypePool &p);
   bool hasCompatFn(const PFnTy *FT);
-  const PType *getRetTy(const PFnTy *FT) const { return signMap.at(FT)->retTy.get(); }
+  const PType *getRetTy(const PFnTy *FT) const { return signMap.at(FT)->retTy; }
   const PType *getArgTy(const PFnTy *FT, size_t index) const;
   size_t getArgCnt(const PFnTy *FT) const { return signMap.at(FT)->argTy.size(); }
-  static unique_ptr<PType> fromLiteralTy(string str);
+  const PType *fromLiteralTy(string str);
   string getName(const PFnTy *FT) const { return signMap.at(FT)->name; }
 };
 
 struct Statistic {
-  unsigned int fnCnt, instCnt, src, detect, correct;
+  unsigned int fnCnt, instCnt, src, correct;
   llvm::TimerGroup moduleTimerGroup{"mol-time", "Module Timing"};
   llvm::TimerGroup fnTimerGroup{"fn-time", "Function Analysis Timing"};
 
 public:
-  Statistic() : fnCnt(0), instCnt(0), src(0), detect(0), correct(0) {}
+  Statistic() : fnCnt(0), instCnt(0), src(0), correct(0) {}
 };
 
 }
